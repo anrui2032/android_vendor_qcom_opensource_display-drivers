@@ -28,6 +28,34 @@
 
 #define DSI_MODE_MAX 32
 
+/*zte add common function for lcd module begin*/
+#ifdef CONFIG_ZTE_LCD_COMMON_FUNCTION
+struct zte_lcd_ctrl_data {
+		const char *lcd_panel_name;
+		const char *lcd_init_code_version;
+		char lcd_reset_high_sleeping;
+#ifdef CONFIG_ZTE_LCD_BACKLIGHT_LEVEL_CURVE
+		u32 lcd_bl_curve_mode;
+		int (*zte_convert_brightness)(int level, u32 bl_max);
+#endif
+#ifdef CONFIG_ZTE_LCD_HBM_CTRL
+		u32 lcd_hbm_mode;
+		u32 lcd_hdr_on;
+#endif
+#ifdef CONFIG_ZTE_LCD_AOD_BRIGHTNESS_CTRL
+		u32 lcd_aod_brightness;
+#endif
+#ifdef CONFIG_ZTE_LCD_GPIO_CTRL_POWER
+		int disp_avdd_en_gpio;
+		int disp_iovdd_en_gpio;
+		int disp_vsp_en_gpio;
+		int disp_vsn_en_gpio;
+		int (*gpio_enable_lcd_power)(int enable);
+#endif
+};
+#endif
+/*zte add common function for lcd module end*/
+
 enum dsi_panel_rotation {
 	DSI_PANEL_ROTATE_NONE = 0,
 	DSI_PANEL_ROTATE_HV_FLIP,
@@ -105,6 +133,9 @@ struct dsi_backlight_config {
 	u32 bl_max_level;
 	u32 brightness_max_level;
 	u32 bl_level;
+#ifdef CONFIG_ZTE_LCD_HBM_CTRL
+	u32 real_bl_level_to_panel; /*zte add for hbm*/
+#endif
 	u32 bl_scale;
 	u32 bl_scale_sv;
 
@@ -204,6 +235,16 @@ struct dsi_panel {
 	enum dsi_dms_mode dms_mode;
 
 	bool sync_broadcast_en;
+
+
+/*zte add common function for lcd module begin*/
+#ifdef CONFIG_ZTE_LCD_COMMON_FUNCTION
+	struct zte_lcd_ctrl_data *zte_lcd_ctrl;
+#endif
+#ifdef CONFIG_ZTE_LCD_AOD_BRIGHTNESS_CTRL
+	int zte_panel_state;
+#endif
+/*zte add common function for lcd module end*/
 
 	int panel_test_gpio;
 	int power_mode;

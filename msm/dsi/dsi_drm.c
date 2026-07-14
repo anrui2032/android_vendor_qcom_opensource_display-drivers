@@ -862,6 +862,9 @@ int dsi_connector_get_modes(struct drm_connector *connector, void *data,
 		count = 0;
 		goto end;
 	}
+	/*add by zte solve xdpi ydpi error from qualcomm patch*/
+	edid.width_cm = (connector->display_info.width_mm) / 10;
+	edid.height_cm = (connector->display_info.height_mm) / 10;
 
 	edid.width_cm = (connector->display_info.width_mm) / 10;
 	edid.height_cm = (connector->display_info.height_mm) / 10;

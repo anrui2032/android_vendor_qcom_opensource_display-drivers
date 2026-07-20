@@ -14,6 +14,21 @@
 #include "dsi_ctrl_hw.h"
 #include "dsi_parser.h"
 
+/*zte add common function for lcd module begin*/
+#ifdef CONFIG_ZTE_LCD_COMMON_FUNCTION
+#include "zte_lcd_common.h"
+extern struct dsi_panel *g_zte_ctrl_pdata;
+#endif
+#ifdef CONFIG_ZTE_LCD_VSP_VSN_VALUE_BY_I2C
+extern void tps65132b_set_vsp_vsn_level(int level);
+#endif
+
+#if defined(CONFIG_TOUCHSCREEN_ILITEK) && defined(CONFIG_TOUCHSCREEN_VENDOR)
+extern void ilitek_reset(void);
+#endif
+
+/*zte add common function for lcd module end*/
+
 /**
  * topology is currently defined by a set of following 3 values:
  * 1. num of layer mixers
@@ -30,6 +45,20 @@
 #define DEFAULT_PANEL_JITTER_ARRAY_SIZE		2
 #define MAX_PANEL_JITTER		10
 #define DEFAULT_PANEL_PREFILL_LINES	25
+
+#ifdef CONFIG_ZTE_LCD_HBM_CTRL
+#define HDR_MAX_BACKLIGHT_LEVEL   0XE10
+extern int panel_global_hbm_ctrl_RM692C9display(struct dsi_panel *panel, u32 setHbm);
+#endif
+/*zte add common function for lcd module begin*/
+#ifdef CONFIG_ZTE_LCD_COMMON_FUNCTION
+extern void zte_lcd_common_func(struct dsi_panel *panel, struct device_node *node);
+#endif
+#ifdef CONFIG_ZTE_LCD_COLOR_GAMUT_CTRL
+extern int rm692c9_color_gamut_set(struct dsi_panel *panel, u32 index);
+#endif
+/*zte add common function for lcd module end*/
+
 #define MIN_PREFILL_LINES      35
 
 enum dsi_dsc_ratio_type {
@@ -71,7 +100,7 @@ static char dsi_dsc_rc_range_min_qp_1_1_scr1[][15] = {
  */
 static char dsi_dsc_rc_range_max_qp_1_1[][15] = {
 	{4, 4, 5, 6, 7, 7, 7, 8, 9, 10, 11, 12, 13, 13, 15},
-	{4, 8, 9, 10, 11, 11, 11, 12, 13, 14, 15, 16, 17, 17, 19},
+	{8, 8, 9, 10, 11, 11, 11, 12, 13, 14, 15, 16, 17, 17, 19},
 	{12, 12, 13, 14, 15, 15, 15, 16, 17, 18, 19, 20, 21, 21, 23},
 	{7, 8, 9, 10, 11, 11, 11, 12, 13, 13, 14, 14, 15, 15, 16},
 	};
@@ -387,6 +416,10 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 				(r_config->sequence[i].sleep_ms * 1000) + 100);
 	}
 
+#if defined(CONFIG_TOUCHSCREEN_ILITEK) && defined(CONFIG_TOUCHSCREEN_VENDOR)
+	ilitek_reset();
+#endif
+
 	if (gpio_is_valid(panel->bl_config.en_gpio)) {
 		rc = gpio_direction_output(panel->bl_config.en_gpio, 1);
 		if (rc)
@@ -461,7 +494,13 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to set pinctrl, rc=%d\n", panel->name, rc);
 		goto error_disable_vregs;
 	}
-
+#ifdef CONFIG_ZTE_LCD_GPIO_CTRL_POWER
+	g_zte_ctrl_pdata->zte_lcd_ctrl->gpio_enable_lcd_power(1);
+#endif
+#ifdef CONFIG_ZTE_LCD_VSP_VSN_VALUE_BY_I2C
+	if (g_zte_ctrl_pdata->zte_lcd_ctrl->lcd_vsp_vsn_voltage >= 0)
+		tps65132b_set_vsp_vsn_level(g_zte_ctrl_pdata->zte_lcd_ctrl->lcd_vsp_vsn_voltage);
+#endif
 	rc = dsi_panel_reset(panel);
 	if (rc) {
 		DSI_ERR("[%s] failed to reset panel, rc=%d\n", panel->name, rc);
@@ -493,8 +532,16 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
-	if (gpio_is_valid(panel->reset_config.reset_gpio))
-		gpio_set_value(panel->reset_config.reset_gpio, 0);
+/*add by zte for lcd reset high when sleep start*/
+	if (g_zte_ctrl_pdata->zte_lcd_ctrl->lcd_reset_high_sleeping) {
+		pr_info("MSM_LCD lcd reset high when sleep\n");
+		if (gpio_is_valid(panel->reset_config.reset_gpio))
+			gpio_set_value(panel->reset_config.reset_gpio, 1);
+	} else {
+		if (gpio_is_valid(panel->reset_config.reset_gpio))
+			gpio_set_value(panel->reset_config.reset_gpio, 0);
+	}
+/*add by zte for lcd reset high when sleep end*/
 
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
@@ -511,6 +558,11 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed set pinctrl state, rc=%d\n", panel->name,
 		       rc);
 	}
+
+	usleep_range(4000,4100); /*ZTE add for timing between reset and power off*/
+#ifdef CONFIG_ZTE_LCD_GPIO_CTRL_POWER
+	g_zte_ctrl_pdata->zte_lcd_ctrl->gpio_enable_lcd_power(0);
+#endif
 
 	rc = dsi_pwr_enable_regulator(&panel->power_info, false);
 	if (rc)
@@ -538,6 +590,8 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 	cmds = mode->priv_info->cmd_sets[type].cmds;
 	count = mode->priv_info->cmd_sets[type].count;
 	state = mode->priv_info->cmd_sets[type].state;
+
+	pr_info("MSM_LCD dsi set cmds count=%d\n", count);/*zte add useful prints*/
 
 	if (count == 0) {
 		DSI_DEBUG("[%s] No commands to be sent for state(%d)\n",
@@ -710,12 +764,63 @@ error:
 int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 {
 	int rc = 0;
+#ifdef CONFIG_ZTE_LCD_HBM_CTRL
+	static int cur_global_hbm_state = 0;
+#endif
 	struct dsi_backlight_config *bl = &panel->bl_config;
+#if defined(CONFIG_ZTE_LCD_COMMON_FUNCTION) && defined(CONFIG_ZTE_LCD_BACKLIGHT_LEVEL_CURVE)
+	u32 pre_lvl = 0;
+#endif
 
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
 
-	DSI_DEBUG("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
+#if defined(CONFIG_ZTE_LCD_COMMON_FUNCTION) && defined(CONFIG_ZTE_LCD_BACKLIGHT_LEVEL_CURVE)
+	pre_lvl = bl_lvl;
+	if (!g_zte_ctrl_pdata->zte_lcd_ctrl) {
+		pr_info("[MSM_LCD] %s: no llcd backlight curve\n", __func__);
+	} else {
+		bl_lvl = g_zte_ctrl_pdata->zte_lcd_ctrl->zte_convert_brightness(bl_lvl,
+							panel->bl_config.bl_max_level);
+		if ((bl_lvl > panel->bl_config.bl_max_level) && (bl_lvl != 0))
+			bl_lvl = panel->bl_config.bl_max_level;
+
+		if ((bl_lvl < panel->bl_config.bl_min_level) && (bl_lvl != 0))
+			bl_lvl = panel->bl_config.bl_min_level;
+		pr_info("[MSM_LCD] %s: change bl_level from %d to %d!\n", __func__, pre_lvl, bl_lvl);
+	}
+#else
+	if ((bl_lvl > panel->bl_config.bl_max_level) && (bl_lvl != 0))
+		bl_lvl = panel->bl_config.bl_max_level;
+
+	if ((bl_lvl < panel->bl_config.bl_min_level) && (bl_lvl != 0))
+		bl_lvl = panel->bl_config.bl_min_level;
+
+	pr_info("MSM_LCD backlight type:%d bl_level:%d\n", bl->type, bl_lvl);
+#endif
+/*modify by zte for visionox rm692a4 lcd minimum brightness start*/
+	if ((!strcmp(panel->name, "Visionox-RM692A4-otpt3-1080-2340-6P5Inch")) ||
+			(!strcmp(panel->name, "Visionox-RM692A4-nootp240nit-1080-2340-6P5Inch"))) {
+		if (bl_lvl < 10 && bl_lvl > 0)
+			bl_lvl = panel->bl_config.bl_min_level;
+	}
+/*modify by zte for visionox rm692a4 lcd minimum brightness end*/
+#ifdef CONFIG_ZTE_LCD_HBM_CTRL
+	if (panel->zte_lcd_ctrl->lcd_hdr_on != 0) {
+		if ((!strcmp(panel->name, "Visionox-RM692A4-otpt3-1080-2340-6P5Inch")) ||
+				(!strcmp(panel->name, "Visionox-RM692A4-nootp240nit-1080-2340-6P5Inch"))) {
+			if ((bl_lvl > 10) && (panel->bl_config.bl_max_level != 0))
+				bl_lvl = bl_lvl * HDR_MAX_BACKLIGHT_LEVEL / panel->bl_config.bl_max_level;
+			if (bl_lvl > HDR_MAX_BACKLIGHT_LEVEL)
+				bl_lvl = HDR_MAX_BACKLIGHT_LEVEL; /* 540nit, for HDR mode */
+		}
+		pr_info("MSM_LCD HDR backlight after convert, bl_level:%d\n", bl_lvl);
+	}
+	panel->bl_config.real_bl_level_to_panel = bl_lvl; /*zte add for hbm*/
+#endif
+
+	/*DSI_DEBUG("backlight type:%d lvl:%d\n", bl->type, bl_lvl);*/
+
 	switch (bl->type) {
 	case DSI_BACKLIGHT_WLED:
 		rc = backlight_device_set_brightness(bl->raw_bd, bl_lvl);
@@ -732,7 +837,22 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		DSI_ERR("Backlight type(%d) not supported\n", bl->type);
 		rc = -ENOTSUPP;
 	}
-
+#ifdef CONFIG_ZTE_LCD_HBM_CTRL
+	if ((!strcmp(panel->name, "Visionox-RM692C9-1080-2460-6P9Inch")) ||
+				(!strcmp(panel->name, "Visionox-RM692C9-1080-2460-6P9Inch-10bit"))){
+		if ((panel->zte_lcd_ctrl->lcd_hdr_on != 0) && (bl_lvl == panel->bl_config.bl_max_level)) {
+			panel_global_hbm_ctrl_RM692C9display(panel, 1);
+			cur_global_hbm_state = 1;
+			pr_info("MSM_LCD Enable HBM for RM692C9\n");
+		} else {
+			if (cur_global_hbm_state == 1) {
+				panel_global_hbm_ctrl_RM692C9display(panel, 0);
+				cur_global_hbm_state = 0;
+				pr_info("MSM_LCD Disable HBM for RM692C9\n");
+			}
+		}
+	}
+#endif
 	return rc;
 }
 
@@ -3328,6 +3448,12 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	if (rc)
 		DSI_ERR("failed to parse power config, rc=%d\n", rc);
 
+	/*zte add common function for lcd module begin*/
+	#ifdef CONFIG_ZTE_LCD_COMMON_FUNCTION
+	zte_lcd_common_func(panel, of_node);
+	#endif
+	/*zte add common function for lcd module end*/
+
 	rc = dsi_panel_parse_bl_config(panel);
 	if (rc) {
 		DSI_ERR("failed to parse backlight config, rc=%d\n", rc);
@@ -3997,6 +4123,9 @@ exit:
 	return rc;
 }
 
+#ifdef CONFIG_ZTE_LCD_AOD_BACKLIGHT_FLASH
+extern u16 aod_recovery_brightness;/* add by zte for lcd aod backlight flash start*/
+#endif
 int dsi_panel_set_nolp(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -4022,6 +4151,15 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 	if (rc)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
 		       panel->name, rc);
+	/* add by zte for lcd aod backlight flash start*/
+#ifdef CONFIG_ZTE_LCD_AOD_BACKLIGHT_FLASH
+	if (aod_recovery_brightness != 0) {
+		dsi_panel_update_backlight(panel, aod_recovery_brightness);
+		pr_info("MSM_LCD only print once when exit aod mode recovery bl_level=%d\n",
+			aod_recovery_brightness);
+	}
+#endif
+	/* add by zte for lcd aod backlight flash end*/
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -4357,6 +4495,14 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	else
 		panel->panel_initialized = true;
 	mutex_unlock(&panel->panel_lock);
+#ifdef CONFIG_ZTE_LCD_AOD_BRIGHTNESS_CTRL
+	panel->zte_panel_state = 0;
+#endif
+#ifdef CONFIG_ZTE_LCD_SEC_PANEL_CTRL
+	panel->zte_lcd_ctrl->lcd_sec_panel_state = 1;
+#endif
+	pr_info("MSM_LCD dsi Panel ON\n");
+
 	return rc;
 }
 
@@ -4368,7 +4514,10 @@ int dsi_panel_post_enable(struct dsi_panel *panel)
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
-
+#ifdef CONFIG_ZTE_LCD_COLOR_GAMUT_CTRL
+	if (COLOR_GAMUT_P3 != g_zte_ctrl_pdata->zte_lcd_ctrl->lcd_color_gamut_index)
+		rm692c9_color_gamut_set(g_zte_ctrl_pdata, g_zte_ctrl_pdata->zte_lcd_ctrl->lcd_color_gamut_index);
+#endif
 	mutex_lock(&panel->panel_lock);
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_POST_ON);
@@ -4440,9 +4589,24 @@ int dsi_panel_disable(struct dsi_panel *panel)
 			rc = 0;
 		}
 	}
+	pr_info("MSM_LCD dsi Panel OFF\n");
 	panel->panel_initialized = false;
+#ifdef CONFIG_ZTE_LCD_AOD_BRIGHTNESS_CTRL
+	panel->zte_panel_state = 5;
+#endif
+#ifdef CONFIG_ZTE_LCD_SEC_PANEL_CTRL
+	panel->zte_lcd_ctrl->lcd_sec_panel_state = 0;
+#endif
+
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 
+#ifdef CONFIG_ZTE_LCD_HBM_CTRL
+	if (panel->zte_lcd_ctrl->lcd_hbm_mode != 0) {
+		pr_info("HBM: set hbm mode to 0 when panel off\n");
+		panel->zte_lcd_ctrl->lcd_hbm_mode = 0;
+	}
+	g_zte_ctrl_pdata->zte_lcd_ctrl->lcd_hdr_on = 0;
+#endif
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
